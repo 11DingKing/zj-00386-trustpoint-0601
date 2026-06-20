@@ -74,6 +74,29 @@ function addCreditLedger(
     .get(workerId);
   if (!worker) return null;
 
+  if (orderId) {
+    const order = db.prepare("SELECT * FROM orders WHERE id = ?").get(orderId);
+    if (!order) return null;
+
+    const validReasonsForIncomplete = ["申诉成功恢复", "差评撤销"];
+    if (
+      order.status !== "已完成" &&
+      !validReasonsForIncomplete.includes(reason)
+    ) {
+      console.warn(
+        `[credit] 跳过未完成订单的信用分变更: orderId=${orderId}, status=${order.status}, reason=${reason}`,
+      );
+      return null;
+    }
+
+    if (order.worker_id !== workerId) {
+      console.warn(
+        `[credit] 订单与人员不匹配: orderId=${orderId}, orderWorker=${order.worker_id}, workerId=${workerId}`,
+      );
+      return null;
+    }
+  }
+
   const before = worker.credit_score;
   const rawAfter = before + changeAmount;
   const after = Math.max(0, Math.min(100, rawAfter));
@@ -151,15 +174,42 @@ function applyForNoshow(workerId, orderId) {
 function applyForAppealWon(workerId, evaluationId) {
   const db = getDb();
   const ev = db
-    .prepare("SELECT order_id FROM evaluations WHERE id = ?")
+    .prepare("SELECT * FROM evaluations WHERE id = ?")
     .get(evaluationId);
-  const orderId = ev ? ev.order_id : null;
+  if (!ev) return null;
+
+  const orderId = ev.order_id;
+  const originalImpact = getScoreImpactByReview(ev.overall_score);
+  const restoreAmount = Math.abs(originalImpact);
+
   return addCreditLedger(
     workerId,
     orderId,
-    SCORE_RULES.APPEAL_WON_RESTORE,
+    restoreAmount,
     "申诉成功恢复",
-    `评价ID:${evaluationId} 申诉成功，恢复信用分`,
+    `评价ID:${evaluationId} 申诉成立，撤销原差评扣分${Math.abs(originalImpact)}分`,
+  );
+}
+
+function reverseEvaluationScore(workerId, evaluationId) {
+  const db = getDb();
+  const ev = db
+    .prepare("SELECT * FROM evaluations WHERE id = ?")
+    .get(evaluationId);
+  if (!ev) return null;
+
+  const originalImpact = getScoreImpactByReview(ev.overall_score);
+  if (originalImpact >= 0) return null;
+
+  const orderId = ev.order_id;
+  const reverseAmount = Math.abs(originalImpact);
+
+  return addCreditLedger(
+    workerId,
+    orderId,
+    reverseAmount,
+    "差评撤销",
+    `评价ID:${evaluationId} 申诉成立，撤销原差评扣分${reverseAmount}分`,
   );
 }
 
@@ -192,6 +242,7 @@ module.exports = {
   applyForComplaint,
   applyForNoshow,
   applyForAppealWon,
+  reverseEvaluationScore,
   getWorkerLedger,
   getAllTierConfig,
   CREDIT_TIER_CONFIG,

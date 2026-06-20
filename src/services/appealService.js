@@ -2,6 +2,7 @@ const { getDb } = require("../db");
 const creditService = require("./creditService");
 
 const APPEAL_STATUS_FLOW = ["复核中", "申诉成立", "申诉驳回"];
+const EVALUATION_REVIEW_STATUSES = ["已评价", "已申诉", "申诉成立", "申诉驳回"];
 
 function createAppeal({ evaluationId, workerId, reason, evidence }) {
   const db = getDb();
@@ -54,6 +55,11 @@ function reviewAppeal(appealId, reviewer, decision, reviewNote) {
   if (appeal.status !== "复核中")
     return { success: false, message: "该申诉已处理" };
 
+  const evaluation = db
+    .prepare("SELECT * FROM evaluations WHERE id = ?")
+    .get(appeal.evaluation_id);
+  if (!evaluation) return { success: false, message: "关联评价不存在" };
+
   const tx = db.transaction(() => {
     const now = new Date().toLocaleString("zh-CN", { hour12: false });
 
@@ -66,12 +72,15 @@ function reviewAppeal(appealId, reviewer, decision, reviewNote) {
 
     if (decision === "申诉成立") {
       db.prepare(
-        "UPDATE evaluations SET review_status = '复核中' WHERE id = ?",
+        "UPDATE evaluations SET review_status = '申诉成立', is_bad_review = 0 WHERE id = ?",
       ).run(appeal.evaluation_id);
-      creditService.applyForAppealWon(appeal.worker_id, appeal.evaluation_id);
+      creditService.reverseEvaluationScore(
+        appeal.worker_id,
+        appeal.evaluation_id,
+      );
     } else {
       db.prepare(
-        "UPDATE evaluations SET review_status = '已评价' WHERE id = ?",
+        "UPDATE evaluations SET review_status = '申诉驳回' WHERE id = ?",
       ).run(appeal.evaluation_id);
     }
   });
@@ -163,4 +172,5 @@ module.exports = {
   getAppealsByWorker,
   getAppealStats,
   APPEAL_STATUS_FLOW,
+  EVALUATION_REVIEW_STATUSES,
 };

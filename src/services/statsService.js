@@ -15,7 +15,7 @@ function getWorkerStats(workerId) {
       AVG(attitude) AS a_avg,
       AVG(overall_score) AS o_avg,
       COUNT(*) AS total_ev,
-      SUM(CASE WHEN is_bad_review = 1 THEN 1 ELSE 0 END) AS bad_count
+      SUM(CASE WHEN is_bad_review = 1 AND review_status != '申诉成立' THEN 1 ELSE 0 END) AS bad_count
     FROM evaluations WHERE worker_id = ?
   `,
     )
@@ -114,17 +114,23 @@ function getOverallStats() {
   const orderCount = db.prepare("SELECT COUNT(*) AS c FROM orders").get().c;
   const evCount = db.prepare("SELECT COUNT(*) AS c FROM evaluations").get().c;
   const badCount = db
-    .prepare("SELECT COUNT(*) AS c FROM evaluations WHERE is_bad_review = 1")
+    .prepare(
+      "SELECT COUNT(*) AS c FROM evaluations WHERE is_bad_review = 1 AND review_status != '申诉成立'",
+    )
     .get().c;
   const appealCount = db.prepare("SELECT COUNT(*) AS c FROM appeals").get().c;
   const appealApproved = db
     .prepare("SELECT COUNT(*) AS c FROM appeals WHERE status = '申诉成立'")
     .get().c;
   const complaintCount = db
-    .prepare("SELECT COUNT(*) AS c FROM orders WHERE has_complaint = 1")
+    .prepare(
+      "SELECT COUNT(*) AS c FROM orders WHERE has_complaint = 1 AND status = '已完成'",
+    )
     .get().c;
   const noshowCount = db
-    .prepare("SELECT COUNT(*) AS c FROM orders WHERE has_noshow = 1")
+    .prepare(
+      "SELECT COUNT(*) AS c FROM orders WHERE has_noshow = 1 AND status = '已完成'",
+    )
     .get().c;
 
   const avgAll = db
@@ -170,7 +176,7 @@ function listWorkersRanked(sortBy = "credit_score", order = "desc") {
     SELECT
       w.id, w.name, w.credit_score, w.credit_tier, w.order_count, w.skills,
       (SELECT AVG(e.overall_score) FROM evaluations e WHERE e.worker_id = w.id) AS avg_score,
-      (SELECT COUNT(*) FROM evaluations e WHERE e.worker_id = w.id AND e.is_bad_review = 1) AS bad_count,
+      (SELECT COUNT(*) FROM evaluations e WHERE e.worker_id = w.id AND e.is_bad_review = 1 AND e.review_status != '申诉成立') AS bad_count,
       (SELECT COUNT(*) FROM evaluations e WHERE e.worker_id = w.id) AS ev_count
     FROM workers w
   `;

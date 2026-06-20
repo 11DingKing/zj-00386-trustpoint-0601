@@ -1,5 +1,14 @@
 const { getDb } = require("../db");
 const { CREDIT_TIER_CONFIG } = require("./creditService");
+const creditService = require("./creditService");
+
+const VALID_ORDER_STATUSES = ["待服务", "服务中", "已完成", "已取消"];
+const VALID_STATUS_TRANSITIONS = {
+  待服务: ["服务中", "已取消"],
+  服务中: ["已完成", "已取消"],
+  已完成: [],
+  已取消: [],
+};
 
 function generateOrderNo() {
   return (
@@ -62,6 +71,31 @@ function checkServiceAllowed(allowedText, serviceType) {
 
 function updateOrderStatus(orderId, status, extras = {}) {
   const db = getDb();
+
+  if (!VALID_ORDER_STATUSES.includes(status)) {
+    return {
+      success: false,
+      message: `无效的订单状态，可选：${VALID_ORDER_STATUSES.join("、")}`,
+    };
+  }
+
+  const order = db.prepare("SELECT * FROM orders WHERE id = ?").get(orderId);
+  if (!order) {
+    return { success: false, message: "订单不存在" };
+  }
+
+  if (order.status === status) {
+    return { success: true, message: "订单状态未变化" };
+  }
+
+  const allowedTransitions = VALID_STATUS_TRANSITIONS[order.status] || [];
+  if (!allowedTransitions.includes(status)) {
+    return {
+      success: false,
+      message: `无法从「${order.status}」变更为「${status}」`,
+    };
+  }
+
   const fields = ["status = ?"];
   const params = [status];
 
@@ -83,10 +117,42 @@ function updateOrderStatus(orderId, status, extras = {}) {
   }
 
   params.push(orderId);
-  db.prepare(`UPDATE orders SET ${fields.join(", ")} WHERE id = ?`).run(
-    ...params,
-  );
-  return { success: true };
+
+  const tx = db.transaction(() => {
+    db.prepare(`UPDATE orders SET ${fields.join(", ")} WHERE id = ?`).run(
+      ...params,
+    );
+
+    if (status === "已完成") {
+      db.prepare(
+        "UPDATE workers SET order_count = order_count + 1 WHERE id = ?",
+      ).run(order.worker_id);
+
+      creditService.applyForOrderComplete(order.worker_id, orderId);
+
+      const updatedOrder = db
+        .prepare("SELECT * FROM orders WHERE id = ?")
+        .get(orderId);
+
+      if (updatedOrder.has_complaint) {
+        creditService.applyForComplaint(
+          order.worker_id,
+          orderId,
+          "订单关联投诉记录",
+        );
+      }
+      if (updatedOrder.has_noshow) {
+        creditService.applyForNoshow(order.worker_id, orderId);
+      }
+    }
+  });
+
+  try {
+    tx();
+    return { success: true };
+  } catch (e) {
+    return { success: false, message: e.message };
+  }
 }
 
 function getOrder(orderId) {
@@ -194,4 +260,6 @@ module.exports = {
   listResidents,
   createWorker,
   createResident,
+  VALID_ORDER_STATUSES,
+  VALID_STATUS_TRANSITIONS,
 };

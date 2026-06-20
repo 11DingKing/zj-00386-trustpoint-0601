@@ -24,6 +24,13 @@ function createEvaluation({
     return { success: false, message: "订单不存在" };
   }
 
+  if (order.status !== "已完成") {
+    return {
+      success: false,
+      message: `订单当前状态为「${order.status}」，仅已完成订单可评价`,
+    };
+  }
+
   const existing = db
     .prepare("SELECT * FROM evaluations WHERE order_id = ?")
     .get(orderId);
@@ -57,23 +64,7 @@ function createEvaluation({
       isBad,
     );
 
-    db.prepare("UPDATE orders SET status = ? WHERE id = ?").run(
-      "已完成",
-      orderId,
-    );
-    db.prepare(
-      "UPDATE workers SET order_count = order_count + 1 WHERE id = ?",
-    ).run(workerId);
-
-    creditService.applyForOrderComplete(workerId, orderId);
     creditService.applyForEvaluation(workerId, orderId, overall, isBad === 1);
-
-    if (order.has_complaint) {
-      creditService.applyForComplaint(workerId, orderId, "订单关联投诉记录");
-    }
-    if (order.has_noshow) {
-      creditService.applyForNoshow(workerId, orderId);
-    }
 
     return result.lastInsertRowid;
   });
@@ -147,7 +138,7 @@ function getWorkerBadReviewCount(workerId) {
   const db = getDb();
   const r = db
     .prepare(
-      "SELECT COUNT(*) AS c FROM evaluations WHERE worker_id = ? AND is_bad_review = 1",
+      "SELECT COUNT(*) AS c FROM evaluations WHERE worker_id = ? AND is_bad_review = 1 AND review_status != '申诉成立'",
     )
     .get(workerId);
   return r.c;
