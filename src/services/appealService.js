@@ -1,5 +1,6 @@
 const { getDb } = require("../db");
-const creditService = require("./creditService");
+const creditRules = require("./creditRules");
+const { applyCreditChange } = creditRules;
 
 const APPEAL_STATUS_FLOW = ["复核中", "申诉成立", "申诉驳回"];
 const EVALUATION_REVIEW_STATUSES = ["已评价", "已申诉", "申诉成立", "申诉驳回"];
@@ -74,10 +75,12 @@ function reviewAppeal(appealId, reviewer, decision, reviewNote) {
       db.prepare(
         "UPDATE evaluations SET review_status = '申诉成立', is_bad_review = 0 WHERE id = ?",
       ).run(appeal.evaluation_id);
-      creditService.reverseEvaluationScore(
+      applyCreditChange(
+        "REVERSE_BAD_REVIEW",
         appeal.worker_id,
-        appeal.evaluation_id,
-        appealId,
+        evaluation.order_id,
+        { evaluationId: appeal.evaluation_id },
+        { evaluationId: appeal.evaluation_id, appealId },
       );
     } else {
       db.prepare(

@@ -1,6 +1,6 @@
 const { getDb } = require("../db");
-const { CREDIT_TIER_CONFIG, calculateTier } = require("./creditService");
-const creditService = require("./creditService");
+const creditRules = require("./creditRules");
+const { CREDIT_TIER_CONFIG, calculateTier, applyCreditChange } = creditRules;
 
 const VALID_ORDER_STATUSES = ["待服务", "服务中", "已完成", "已取消"];
 const VALID_STATUS_TRANSITIONS = {
@@ -204,21 +204,19 @@ function updateOrderStatus(orderId, status, extras = {}) {
         "UPDATE workers SET order_count = order_count + 1 WHERE id = ?",
       ).run(order.worker_id);
 
-      creditService.applyForOrderComplete(order.worker_id, orderId);
+      applyCreditChange("ORDER_COMPLETE", order.worker_id, orderId, {});
 
       const updatedOrder = db
         .prepare("SELECT * FROM orders WHERE id = ?")
         .get(orderId);
 
       if (updatedOrder.has_complaint) {
-        creditService.applyForComplaint(
-          order.worker_id,
-          orderId,
-          "订单关联投诉记录",
-        );
+        applyCreditChange("COMPLAINT", order.worker_id, orderId, {
+          note: "订单关联投诉记录",
+        });
       }
       if (updatedOrder.has_noshow) {
-        creditService.applyForNoshow(order.worker_id, orderId);
+        applyCreditChange("NOSHOW", order.worker_id, orderId, {});
       }
     }
   });

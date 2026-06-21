@@ -1,5 +1,6 @@
 const { getDb } = require("../db");
-const creditService = require("./creditService");
+const creditRules = require("./creditRules");
+const { applyCreditChange } = creditRules;
 
 function getEvaluationByOrder(orderId) {
   const db = getDb();
@@ -64,12 +65,12 @@ function createEvaluation({
       isBad,
     );
 
-    creditService.applyForEvaluation(
+    applyCreditChange(
+      "EVALUATION",
       workerId,
       orderId,
-      overall,
-      isBad === 1,
-      result.lastInsertRowid,
+      { overallScore: overall, isBadReview: isBad === 1 },
+      { evaluationId: result.lastInsertRowid },
     );
 
     return result.lastInsertRowid;
