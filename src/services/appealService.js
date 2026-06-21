@@ -77,6 +77,7 @@ function reviewAppeal(appealId, reviewer, decision, reviewNote) {
       creditService.reverseEvaluationScore(
         appeal.worker_id,
         appeal.evaluation_id,
+        appealId,
       );
     } else {
       db.prepare(

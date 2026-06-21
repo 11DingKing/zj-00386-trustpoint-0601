@@ -51,7 +51,16 @@ router.get("/workers/:id/evaluations", (req, res) => {
 
 router.get("/workers/:id/credit-ledger", (req, res) => {
   const limit = Number(req.query.limit) || 50;
-  send(res, creditService.getWorkerLedger(Number(req.params.id), limit));
+  const sourceType = req.query.source || undefined;
+  send(
+    res,
+    creditService.getWorkerLedger(Number(req.params.id), limit, sourceType),
+  );
+});
+
+router.get("/workers/:id/credit-explanation", (req, res) => {
+  const ex = creditService.getWorkerCreditExplanation(Number(req.params.id));
+  send(res, ex || { success: false, message: "人员不存在" });
 });
 
 router.get("/workers/:id/appeals", (req, res) => {
@@ -159,6 +168,70 @@ router.get("/evaluations/order/:orderId", (req, res) => {
 
 router.get("/credit/tiers", (req, res) => {
   send(res, creditService.getAllTierConfig());
+});
+
+router.get("/credit/tiers/:name", (req, res) => {
+  const d = creditService.getTierDetail(req.params.name);
+  send(res, d || { success: false, message: "档位不存在" });
+});
+
+router.get("/credit/score-rules", (req, res) => {
+  send(res, {
+    scoreRules: creditService.SCORE_RULES,
+    sourceTypes: creditService.SOURCE_META,
+    fluctuationRules: creditService.FLUCTUATION_RULES,
+  });
+});
+
+router.get("/dispatch/candidates", (req, res) => {
+  const { serviceType, topN } = req.query;
+  if (!serviceType) {
+    send(res, { success: false, message: "缺少 serviceType 参数" });
+    return;
+  }
+  send(
+    res,
+    orderService.getDispatchCandidates(serviceType, {
+      topN: topN ? Number(topN) : 10,
+    }),
+  );
+});
+
+router.get("/credit/alerts", (req, res) => {
+  const { unreadOnly, level } = req.query;
+  send(
+    res,
+    creditService.listAllCreditAlerts({
+      unreadOnly: unreadOnly === "true" || unreadOnly === "1",
+      level,
+    }),
+  );
+});
+
+router.post("/credit/alerts/:id/read", (req, res) => {
+  send(res, creditService.markAlertRead(Number(req.params.id)));
+});
+
+router.post("/credit/alerts/scan", (req, res) => {
+  send(res, creditService.runFluctuationScan());
+});
+
+router.get("/stats/credit-source", (req, res) => {
+  const days = Number(req.query.days) || 30;
+  send(res, statsService.getCreditSourceStats(days));
+});
+
+router.get("/stats/tier-impact", (req, res) => {
+  send(res, statsService.getTierImpactStats());
+});
+
+router.get("/stats/alert-stats", (req, res) => {
+  const days = Number(req.query.days) || 7;
+  send(res, statsService.getAlertStats(days));
+});
+
+router.get("/stats/credit-integrated", (req, res) => {
+  send(res, statsService.getCreditIntegratedStats());
 });
 
 router.post("/appeals", (req, res) => {

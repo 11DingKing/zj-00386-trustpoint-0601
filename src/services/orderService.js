@@ -1,5 +1,5 @@
 const { getDb } = require("../db");
-const { CREDIT_TIER_CONFIG } = require("./creditService");
+const { CREDIT_TIER_CONFIG, calculateTier } = require("./creditService");
 const creditService = require("./creditService");
 
 const VALID_ORDER_STATUSES = ["待服务", "服务中", "已完成", "已取消"];
@@ -53,20 +53,96 @@ function createOrder({ workerId, residentId, serviceType, scheduledTime }) {
   return { success: true, id: result.lastInsertRowid, orderNo };
 }
 
-function checkServiceAllowed(allowedText, serviceType) {
-  if (allowedText === "全品类") return true;
+function checkServiceAllowed(allowedServices, serviceType) {
+  if (Array.isArray(allowedServices)) {
+    return allowedServices.includes(serviceType);
+  }
+  if (allowedServices === "全品类") return true;
   const premiumTypes = ["月嫂", "育儿嫂", "高端保洁", "家电深度清洗"];
   const baseTypes = ["日常保洁", "基础家务", "老人陪护", "简单做饭"];
-  if (allowedText === "多数品类") {
+  if (allowedServices === "多数品类") {
     return (
-      !["月嫂"].includes(serviceType) ||
       baseTypes.includes(serviceType) ||
       premiumTypes.filter((p) => p !== "月嫂").includes(serviceType)
     );
   }
-  if (allowedText === "基础品类") return baseTypes.includes(serviceType);
-  if (allowedText === "限制品类") return ["日常保洁"].includes(serviceType);
+  if (allowedServices === "基础品类") return baseTypes.includes(serviceType);
+  if (allowedServices === "限制品类") return ["日常保洁"].includes(serviceType);
   return true;
+}
+
+function getDispatchCandidates(
+  serviceType,
+  { topN = 10, excludeWorkerIds = [] } = {},
+) {
+  const db = getDb();
+
+  const allWorkers = db
+    .prepare(
+      `SELECT w.id, w.name, w.credit_score, w.credit_tier, w.order_count, w.skills,
+        (SELECT AVG(e.overall_score) FROM evaluations e WHERE e.worker_id = w.id) AS avg_score,
+        (SELECT COUNT(*) FROM evaluations e WHERE e.worker_id = w.id) AS ev_count
+       FROM workers w
+       ORDER BY w.credit_score DESC`,
+    )
+    .all();
+
+  const candidates = [];
+  for (const w of allWorkers) {
+    if (excludeWorkerIds.includes(w.id)) continue;
+    const tier =
+      CREDIT_TIER_CONFIG.find((t) => t.tier === w.credit_tier) ||
+      CREDIT_TIER_CONFIG[2];
+    const canAccept = checkServiceAllowed(tier.allowedServices, serviceType);
+    if (!canAccept) continue;
+
+    const avgScore = w.avg_score ? Number(w.avg_score.toFixed(2)) : 0;
+    const dispatchScore =
+      w.credit_score * tier.dispatchBias * 0.5 +
+      avgScore * 10 * 0.3 +
+      Math.min(w.order_count, 100) * 0.2;
+
+    candidates.push({
+      workerId: w.id,
+      name: w.name,
+      creditScore: w.credit_score,
+      creditTier: w.credit_tier,
+      tierInfo: {
+        tier: tier.tier,
+        priority: tier.priority,
+        dispatchBias: tier.dispatchBias,
+        color: tier.color,
+      },
+      orderCount: w.order_count,
+      avgScore,
+      evCount: w.ev_count || 0,
+      skills: w.skills ? w.skills.split(",") : [],
+      dispatchScore: Number(dispatchScore.toFixed(2)),
+      canAcceptService: true,
+    });
+  }
+
+  candidates.sort((a, b) => b.dispatchScore - a.dispatchScore);
+
+  const ranked = candidates.slice(0, topN).map((c, idx) => ({
+    ...c,
+    rank: idx + 1,
+  }));
+
+  const blockedCount =
+    allWorkers.length - candidates.length - excludeWorkerIds.length;
+
+  return {
+    serviceType,
+    totalEligible: candidates.length,
+    totalBlocked: blockedCount,
+    topN: ranked,
+    scoringFormula: {
+      creditWeight: "50% × 信用分 × 档位权重",
+      reviewWeight: "30% × 平均评分 × 10",
+      orderWeight: "20% × min(完单量, 100)",
+    },
+  };
 }
 
 function updateOrderStatus(orderId, status, extras = {}) {
@@ -251,6 +327,8 @@ function createResident({ name, phone, address }) {
 module.exports = {
   generateOrderNo,
   createOrder,
+  checkServiceAllowed,
+  getDispatchCandidates,
   updateOrderStatus,
   getOrder,
   listOrders,

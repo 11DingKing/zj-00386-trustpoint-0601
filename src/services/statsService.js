@@ -1,5 +1,5 @@
 const { getDb } = require("../db");
-const { CREDIT_TIER_CONFIG } = require("./creditService");
+const { CREDIT_TIER_CONFIG, SOURCE_META } = require("./creditService");
 
 function getWorkerStats(workerId) {
   const db = getDb();
@@ -199,9 +199,166 @@ function listWorkersRanked(sortBy = "credit_score", order = "desc") {
     }));
 }
 
+function getCreditSourceStats(days = 30) {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT source_type,
+        COUNT(*) AS cnt,
+        SUM(CASE WHEN change_amount > 0 THEN change_amount ELSE 0 END) AS total_gain,
+        SUM(CASE WHEN change_amount < 0 THEN change_amount ELSE 0 END) AS total_loss,
+        SUM(change_amount) AS net_change
+       FROM credit_ledger
+       WHERE created_at >= datetime('now','localtime',?)
+       GROUP BY source_type
+       ORDER BY net_change ASC`,
+    )
+    .all(`-${days} days`);
+
+  const result = {};
+  for (const key of Object.keys(SOURCE_META)) {
+    const row = rows.find((r) => r.source_type === key);
+    result[key] = {
+      meta: SOURCE_META[key],
+      count: row ? row.cnt : 0,
+      totalGain: row ? row.total_gain : 0,
+      totalLoss: row ? row.total_loss : 0,
+      netChange: row ? row.net_change : 0,
+    };
+  }
+  const totals = rows.reduce(
+    (acc, r) => ({
+      count: acc.count + r.cnt,
+      totalGain: acc.totalGain + (r.total_gain || 0),
+      totalLoss: acc.totalLoss + (r.total_loss || 0),
+      netChange: acc.netChange + (r.net_change || 0),
+    }),
+    { count: 0, totalGain: 0, totalLoss: 0, netChange: 0 },
+  );
+  return { periodDays: days, bySource: result, totals };
+}
+
+function getTierImpactStats() {
+  const db = getDb();
+  const result = {};
+  for (const tier of CREDIT_TIER_CONFIG) {
+    const tierData = db
+      .prepare(
+        `SELECT COUNT(*) AS worker_count,
+          AVG(credit_score) AS avg_score,
+          AVG(order_count) AS avg_orders
+         FROM workers WHERE credit_tier = ?`,
+      )
+      .get(tier.tier);
+
+    const orderData = db
+      .prepare(
+        `SELECT COUNT(DISTINCT o.id) AS order_count
+         FROM orders o
+         JOIN workers w ON w.id = o.worker_id
+         WHERE w.credit_tier = ? AND o.status = '已完成'`,
+      )
+      .get(tier.tier);
+
+    result[tier.tier] = {
+      tierInfo: {
+        tier: tier.tier,
+        range: `${tier.min}-${tier.max}`,
+        dispatchBias: tier.dispatchBias,
+        allowedServicesText: tier.allowedServicesText,
+        color: tier.color,
+        desc: tier.desc,
+      },
+      workerCount: tierData.worker_count || 0,
+      avgScore: tierData.avg_score ? Number(tierData.avg_score.toFixed(2)) : 0,
+      avgOrders: tierData.avg_orders
+        ? Number(tierData.avg_orders.toFixed(2))
+        : 0,
+      completedOrders: orderData.order_count || 0,
+    };
+  }
+
+  const totalWorkers = db.prepare("SELECT COUNT(*) AS c FROM workers").get().c;
+  const totalOrders = db
+    .prepare("SELECT COUNT(*) AS c FROM orders WHERE status = '已完成'")
+    .get().c;
+
+  for (const key of Object.keys(result)) {
+    result[key].workerPercentage =
+      totalWorkers > 0
+        ? Number(((result[key].workerCount / totalWorkers) * 100).toFixed(2))
+        : 0;
+    result[key].orderPercentage =
+      totalOrders > 0
+        ? Number(((result[key].completedOrders / totalOrders) * 100).toFixed(2))
+        : 0;
+  }
+
+  return {
+    totalWorkers,
+    totalCompletedOrders: totalOrders,
+    tiers: result,
+  };
+}
+
+function getAlertStats(days = 7) {
+  const db = getDb();
+  const alerts = db
+    .prepare(
+      `SELECT alert_level, alert_type, COUNT(*) AS cnt, COUNT(DISTINCT worker_id) AS affected_workers
+       FROM credit_alerts
+       WHERE created_at >= datetime('now','localtime',?)
+       GROUP BY alert_level, alert_type
+       ORDER BY cnt DESC`,
+    )
+    .all(`-${days} days`);
+
+  const unread = db
+    .prepare("SELECT COUNT(*) AS c FROM credit_alerts WHERE is_read = 0")
+    .get().c;
+
+  const byLevel = { 严重: 0, 重要: 0, 提醒: 0 };
+  const byType = {};
+  let totalAffected = new Set();
+  for (const a of alerts) {
+    if (byLevel[a.alert_level] !== undefined) byLevel[a.alert_level] += a.cnt;
+    byType[a.alert_type] = (byType[a.alert_type] || 0) + a.cnt;
+  }
+
+  const distinctWorkers = db
+    .prepare(
+      `SELECT COUNT(DISTINCT worker_id) AS c FROM credit_alerts
+       WHERE created_at >= datetime('now','localtime',?)`,
+    )
+    .get(`-${days} days`).c;
+
+  return {
+    periodDays: days,
+    totalAlerts: alerts.reduce((s, a) => s + a.cnt, 0),
+    unreadCount: unread,
+    affectedWorkerCount: distinctWorkers,
+    byLevel,
+    byType,
+    details: alerts,
+  };
+}
+
+function getCreditIntegratedStats() {
+  return {
+    sourceStats: getCreditSourceStats(30),
+    tierImpact: getTierImpactStats(),
+    alertStats: getAlertStats(7),
+    generatedAt: new Date().toLocaleString("zh-CN", { hour12: false }),
+  };
+}
+
 module.exports = {
   getWorkerStats,
   getCreditDistribution,
   getOverallStats,
   listWorkersRanked,
+  getCreditSourceStats,
+  getTierImpactStats,
+  getAlertStats,
+  getCreditIntegratedStats,
 };

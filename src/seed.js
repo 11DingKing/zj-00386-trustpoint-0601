@@ -2,6 +2,7 @@ const { getDb } = require("./db");
 const creditService = require("./services/creditService");
 const evaluationService = require("./services/evaluationService");
 const appealService = require("./services/appealService");
+const orderService = require("./services/orderService");
 
 const SAMPLE_WORKERS = [
   {
@@ -452,6 +453,18 @@ function seed() {
 
   const createdOrders = [];
   for (const s of scenarios) {
+    const worker = db
+      .prepare("SELECT * FROM workers WHERE id = ?")
+      .get(workerIds[s.workerIdx]);
+    const tier =
+      creditService.CREDIT_TIER_CONFIG.find(
+        (t) => t.tier === worker.credit_tier,
+      ) || creditService.CREDIT_TIER_CONFIG[2];
+    const canAccept = orderService.checkServiceAllowed(
+      tier.allowedServices,
+      s.serviceType,
+    );
+
     const result = db
       .prepare(
         `
@@ -467,9 +480,9 @@ function seed() {
         s.scheduled,
         s.actualStart,
         s.actualEnd,
-        s.status,
-        s.hasComplaint,
-        s.hasNoshow,
+        "待服务",
+        0,
+        0,
         daysAgo(s.daysAgo),
       );
     createdOrders.push({ id: result.lastInsertRowid, scenario: s });
@@ -477,6 +490,35 @@ function seed() {
 
   for (const { id, scenario } of createdOrders) {
     const s = scenario;
+
+    if (s.status === "已取消") {
+      db.prepare(
+        "UPDATE orders SET status = '已取消', has_noshow = ? WHERE id = ?",
+      ).run(s.hasNoshow, id);
+      if (s.hasNoshow) {
+        creditService.applyForNoshow(workerIds[s.workerIdx], id);
+      }
+      continue;
+    }
+
+    if (s.status === "服务中") {
+      db.prepare(
+        "UPDATE orders SET status = '服务中', actual_start_time = ? WHERE id = ?",
+      ).run(s.actualStart, id);
+      continue;
+    }
+
+    if (s.status === "已完成") {
+      orderService.updateOrderStatus(id, "服务中", {
+        actual_start_time: s.actualStart,
+      });
+      orderService.updateOrderStatus(id, "已完成", {
+        actual_end_time: s.actualEnd,
+        has_complaint: s.hasComplaint,
+        has_noshow: s.hasNoshow,
+      });
+    }
+
     if (s.punctuality !== null && s.status === "已完成") {
       const ev = evaluationService.createEvaluation({
         orderId: id,

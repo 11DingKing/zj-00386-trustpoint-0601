@@ -64,7 +64,13 @@ function createEvaluation({
       isBad,
     );
 
-    creditService.applyForEvaluation(workerId, orderId, overall, isBad === 1);
+    creditService.applyForEvaluation(
+      workerId,
+      orderId,
+      overall,
+      isBad === 1,
+      result.lastInsertRowid,
+    );
 
     return result.lastInsertRowid;
   });
